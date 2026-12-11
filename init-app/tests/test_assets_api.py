@@ -1084,6 +1084,7 @@ def test_individual_asset_delivery_date(client):
     for value in ("2026-12-01", "2026-12-05"):
         assert client.patch(path + "/details", json={"delivered_on": value}).status_code == 200
         assert client.get(path).json()["delivered_on"] == value
+        assert client.get("/api/assets", params={"asset_type": "SSD", "site_type": "IDC"}).json()[0]["delivered_on"] == value
     assert client.patch(path + "/details", json={"delivered_on": "2026-02-30"}).status_code == 422
     assert client.patch(path + "/details", json={"model": "R750"}).json()["delivered_on"] == value
     assert client.patch(path + "/details", json={"delivered_on": None}).status_code == 200

@@ -1009,7 +1009,7 @@ def list_assets(
 
     with get_db() as conn:
         rows = conn.execute(
-            f"""SELECT a.asset_code, l.registration_status,
+            f"""SELECT a.asset_code, l.registration_status, a.delivered_on,
                        a.asset_type, a.status, a.site_type, a.detailed_location, a.specifications
                 FROM visible_assets AS a
                 JOIN asset_labels AS l ON l.asset_code = a.asset_code
@@ -1025,6 +1025,8 @@ def list_assets(
             continue
         item = dict(row)
         item.pop("specifications")
+        if item["delivered_on"] is None:
+            item.pop("delivered_on")
         result.append(item)
     return result
 
