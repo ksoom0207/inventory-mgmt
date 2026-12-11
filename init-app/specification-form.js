@@ -12,7 +12,8 @@ function renderSpecificationForm(container, asset, schema) {
     input.dataset.specKey = key;
     if (field.options) {
       input.add(new Option("미입력", ""));
-      field.options.forEach(value => input.add(new Option(value, value)));
+      const options = field.options.concat(field.extra_options?.[asset.asset_type] || []);
+      options.forEach(value => input.add(new Option(value, value)));
       input.value = saved || "";
     } else if (field.text) {
       input.maxLength = 1000;

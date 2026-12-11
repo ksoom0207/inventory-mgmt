@@ -1057,3 +1057,50 @@ def test_memory_grouping_matches_asset_drilldown(client):
     assert group["registered"] == 2
     rows = client.get("/api/assets", params={"site_type": "IDC", "group_key": group["group_key"]}).json()
     assert [row["asset_code"] for row in rows] == same
+
+
+def test_hdd_nl_sas_is_selectable_and_grouped_separately(client):
+    interface = client.get("/api/asset-specifications").json()["fields"]["interface"]
+    assert interface["extra_options"]["HDD"] == ["NL-SAS"]
+    specs = {"capacity": {"value": 4, "unit": "TB"}, "disk_size": "3.5인치", "interface": "NL-SAS"}
+    payload = {"asset_type": "HDD", "site_type": "IDC", "specifications": specs, "quantity": 2}
+    response = client.post("/api/assets", json=payload)
+    assert response.status_code == 201
+    first, second = response.json()["asset_codes"]
+    assert client.patch(f"/api/assets/{second}/details", json={"specifications": {**specs, "interface": "SAS"}}).status_code == 200
+    groups = client.get("/api/inventory/summary?group_by=specification").json()["items"]
+    assert {g["specification_label"]: g["registered"] for g in groups} == {
+        "4 TB · NL-SAS · 3.5인치": 1, "4 TB · SAS · 3.5인치": 1,
+    }
+    assert client.patch(f"/api/assets/{second}/details", json={"specifications": specs}).status_code == 200
+    assert client.get(f"/api/assets/{first}").json()["specifications"] == specs
+    assert client.post("/api/assets", json={**payload, "asset_type": "SSD"}).status_code == 422
+
+
+def test_individual_asset_delivery_date(client):
+    register_first_asset(client)
+    path = "/api/assets/ASSET-00001"
+    assert "delivered_on" not in client.get(path).json()
+    for value in ("2026-12-01", "2026-12-05"):
+        assert client.patch(path + "/details", json={"delivered_on": value}).status_code == 200
+        assert client.get(path).json()["delivered_on"] == value
+    assert client.patch(path + "/details", json={"delivered_on": "2026-02-30"}).status_code == 422
+    assert client.patch(path + "/details", json={"model": "R750"}).json()["delivered_on"] == value
+    assert client.patch(path + "/details", json={"delivered_on": None}).status_code == 200
+    assert "delivered_on" not in client.get(path).json()
+
+
+def test_remove_mistaken_registration(client):
+    register_first_asset(client)
+    code = "ASSET-00001"
+    path = f"/api/assets/{code}"
+    assert client.delete(path).status_code == 200
+    assert client.get(path).status_code == 404
+    assert client.get("/api/assets").json() == []
+    for grouping in ("type", "specification"):
+        assert client.get("/api/inventory/summary", params={"group_by": grouping}).json()["totals"]["registered"] == 0
+    assert client.get(f"/api/asset-labels/{code}/qr.svg").status_code == 404
+    assert client.post("/api/asset-labels/epson.csv", json=[code]).status_code == 404
+    assert client.patch(path + "/details", json={"model": "test"}).status_code == 404
+    assert client.post(path + "/register", json={"asset_type": "SSD", "site_type": "IDC"}).status_code == 404
+    assert client.post("/api/assets", json={"asset_type": "SSD", "site_type": "IDC"}).json()["asset_code"] == "ASSET-00002"

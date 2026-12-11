@@ -48,7 +48,7 @@ app = FastAPI(title="IDC 부품 재고 API")
 # Shared by API validation and the mobile specification form. Values retain their units.
 SPEC_FIELDS = {
     "capacity": {"label": "용량", "units": ["GB", "TB"]},
-    "interface": {"label": "인터페이스", "options": ["SAS", "SATA", "NVMe", "PCIe", "FC"]},
+    "interface": {"label": "인터페이스", "options": ["SAS", "SATA", "NVMe", "PCIe", "FC"], "extra_options": {"HDD": ["NL-SAS"]}},
     "ddr": {"label": "메모리 규격", "options": ["DDR", "DDR2", "DDR3", "DDR4", "DDR5"]},
     "memory_type": {"label": "메모리 종류", "options": ["RDIMM", "LRDIMM", "UDIMM", "SODIMM", "기타"]},
     "disk_size": {"label": "디스크 크기 / 폼팩터", "options": ["2.5인치", "3.5인치", "M.2 2230", "M.2 2242", "M.2 2260", "M.2 2280", "M.2 22110", "U.2", "U.3", "E1.S", "E1.L", "E3.S", "기타"]},
@@ -178,6 +178,15 @@ def init_db():
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS asset_deletions (
+                asset_code TEXT PRIMARY KEY REFERENCES assets(asset_code),
+                deleted_at TEXT NOT NULL,
+                deleted_by TEXT NOT NULL
+            );
+            CREATE VIEW IF NOT EXISTS visible_assets AS
+                SELECT * FROM assets WHERE asset_code NOT IN (SELECT asset_code FROM asset_deletions);
+            CREATE VIEW IF NOT EXISTS visible_asset_labels AS
+                SELECT * FROM asset_labels WHERE asset_code NOT IN (SELECT asset_code FROM asset_deletions);
             CREATE TABLE IF NOT EXISTS asset_events (
                 id          INTEGER PRIMARY KEY AUTOINCREMENT,
                 asset_code  TEXT NOT NULL REFERENCES assets(asset_code),
@@ -284,7 +293,7 @@ def init_db():
         ]
         if "detailed_location" not in asset_cols:
             conn.execute("ALTER TABLE assets ADD COLUMN detailed_location TEXT")
-        for column in ("serial_number", "manufacturer", "model", "part_number"):
+        for column in ("delivered_on", "serial_number", "manufacturer", "model", "part_number"):
             if column not in asset_cols:
                 conn.execute(f"ALTER TABLE assets ADD COLUMN {column} TEXT")
         if "specifications" not in asset_cols:
@@ -480,6 +489,7 @@ class AssetStatusPatch(BaseModel):
 
 
 class AssetDetailsPatch(BaseModel):
+    delivered_on: Optional[date] = None
     part_number: Optional[str] = Field(default=None, max_length=240)
     serial_number: Optional[str] = Field(default=None, max_length=240)
     manufacturer: Optional[str] = Field(default=None, max_length=240)
@@ -583,6 +593,10 @@ def delete_site(code: str, _actor: str = Depends(require_admin)):
     return {"ok": True}
 
 
+def specification_options(field, asset_type):
+    return field["options"] + field.get("extra_options", {}).get(asset_type, [])
+
+
 def specification_group(asset_type: str, specifications: str):
     """One canonical key shared by summary rows and their asset drill-down."""
     if asset_type not in ("SSD", "HDD", "MEMORY"):
@@ -606,7 +620,7 @@ def specification_group(asset_type: str, specifications: str):
         else:
             interface = specs.get("interface")
             form_factor = specs.get("disk_size")
-            if (interface not in SPEC_FIELDS["interface"]["options"]
+            if (interface not in specification_options(SPEC_FIELDS["interface"], asset_type)
                     or form_factor not in SPEC_FIELDS["disk_size"]["options"] or form_factor == "기타"):
                 return incomplete
             attributes = [interface, form_factor]
@@ -626,7 +640,7 @@ def inventory_summary(group_by: Literal["type", "specification"] = "type"):
     if group_by == "specification":
         with get_db() as conn:
             rows = conn.execute(
-                "SELECT asset_type, site_type, status, specifications FROM assets ORDER BY asset_type, site_type, asset_code"
+                "SELECT asset_type, site_type, status, specifications FROM visible_assets ORDER BY asset_type, site_type, asset_code"
             ).fetchall()
         groups = {}
         for row in rows:
@@ -655,7 +669,7 @@ def inventory_summary(group_by: Literal["type", "specification"] = "type"):
                       SUM(CASE WHEN status = 'FAULTY' THEN 1 ELSE 0 END) AS faulty,
                       SUM(CASE WHEN status = 'DISPOSED' THEN 1 ELSE 0 END) AS disposed,
                       SUM(CASE WHEN status NOT IN ('AVAILABLE', 'IN_USE', 'FAULTY', 'DISPOSED') THEN 1 ELSE 0 END) AS other
-               FROM assets
+               FROM visible_assets
                GROUP BY asset_type, site_type
                ORDER BY asset_type, site_type"""
         ).fetchall()
@@ -914,7 +928,7 @@ def reprint_asset_labels(
         placeholders = ",".join("?" for _ in asset_codes)
         existing = {
             row["asset_code"] for row in conn.execute(
-                f"SELECT asset_code FROM asset_labels WHERE asset_code IN ({placeholders})",
+                f"SELECT asset_code FROM visible_asset_labels WHERE asset_code IN ({placeholders})",
                 asset_codes,
             )
         }
@@ -936,7 +950,7 @@ def export_epson_labels(asset_codes: list[str], request: Request):
         raise HTTPException(422, "출력할 자산을 선택하세요.")
     with get_db() as conn:
         count = conn.execute(
-            "SELECT COUNT(*) FROM assets WHERE asset_code IN (SELECT value FROM json_each(?))",
+            "SELECT COUNT(*) FROM visible_assets WHERE asset_code IN (SELECT value FROM json_each(?))",
             (json.dumps(codes),),
         ).fetchone()[0]
     if count != len(codes):
@@ -954,7 +968,7 @@ def export_epson_labels(asset_codes: list[str], request: Request):
 def asset_label_qr(asset_code: str, request: Request):
     with get_db() as conn:
         exists = conn.execute(
-            "SELECT 1 FROM asset_labels WHERE asset_code = ?",
+            "SELECT 1 FROM visible_asset_labels WHERE asset_code = ?",
             (asset_code,),
         ).fetchone()
     if exists is None:
@@ -997,7 +1011,7 @@ def list_assets(
         rows = conn.execute(
             f"""SELECT a.asset_code, l.registration_status,
                        a.asset_type, a.status, a.site_type, a.detailed_location, a.specifications
-                FROM assets AS a
+                FROM visible_assets AS a
                 JOIN asset_labels AS l ON l.asset_code = a.asset_code
                 {where_clause}
                 ORDER BY a.asset_code""",
@@ -1027,7 +1041,7 @@ def validate_specifications(asset_type: str, specifications: dict | None) -> dic
             if value.strip():
                 validated[key] = value.strip()
         elif "options" in field:
-            if value not in field["options"]:
+            if value not in specification_options(field, asset_type):
                 raise HTTPException(422, "지원하지 않는 사양 종류입니다.")
             validated[key] = value
         else:
@@ -1130,8 +1144,8 @@ def get_asset(asset_code: str):
         asset = conn.execute(
             """SELECT l.asset_code, l.registration_status,
                       a.asset_type, a.status, a.site_type, a.detailed_location,
-                      a.serial_number, a.manufacturer, a.model, a.part_number, a.specifications
-               FROM asset_labels AS l
+                      a.delivered_on, a.serial_number, a.manufacturer, a.model, a.part_number, a.specifications
+               FROM visible_asset_labels AS l
                LEFT JOIN assets AS a ON a.asset_code = l.asset_code
                WHERE l.asset_code = ?""",
             (asset_code,),
@@ -1152,13 +1166,29 @@ def get_asset(asset_code: str):
     return result
 
 
+@app.delete("/api/assets/{asset_code}")
+def delete_registered_asset(asset_code: str, actor: str = Depends(require_admin)):
+    with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if not conn.execute("SELECT 1 FROM visible_assets WHERE asset_code = ?", (asset_code,)).fetchone():
+            raise HTTPException(404, "등록된 자산을 찾을 수 없습니다.")
+        if conn.execute(
+            """SELECT 1 FROM assignments WHERE removed_at IS NULL
+               AND (asset_code = ? OR target_asset_code = ?) LIMIT 1""", (asset_code, asset_code)
+        ).fetchone():
+            raise HTTPException(409, "연결된 부품을 먼저 탈착한 뒤 삭제하세요.")
+        conn.execute("INSERT INTO asset_deletions (asset_code, deleted_at, deleted_by) VALUES (?, ?, ?)",
+                     (asset_code, datetime.now(timezone.utc).isoformat(), actor))
+    return {"asset_code": asset_code}
+
+
 @app.patch("/api/assets/{asset_code}/details")
 def update_asset_details(
     asset_code: str,
     patch: AssetDetailsPatch,
     actor: str = Depends(require_operator),
 ):
-    raw_changes = patch.model_dump(exclude_unset=True)
+    raw_changes = patch.model_dump(mode="json", exclude_unset=True)
     specifications = raw_changes.pop("specifications", None)
     changes = {
         key: value.strip() or None if value is not None else None
@@ -1167,7 +1197,7 @@ def update_asset_details(
     with get_db() as conn:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
-            "SELECT serial_number, manufacturer, model, part_number, specifications, asset_type FROM assets WHERE asset_code = ?",
+            "SELECT delivered_on, serial_number, manufacturer, model, part_number, specifications, asset_type FROM visible_assets WHERE asset_code = ?",
             (asset_code,),
         ).fetchone()
         if row is None:
@@ -1181,8 +1211,8 @@ def update_asset_details(
         if before != after:
             changed_at = datetime.now(timezone.utc).isoformat()
             conn.execute(
-                "UPDATE assets SET serial_number = ?, manufacturer = ?, model = ?, part_number = ?, specifications = ?, updated_at = ? WHERE asset_code = ?",
-                (after["serial_number"], after["manufacturer"], after["model"], after["part_number"], json.dumps(after["specifications"]), changed_at, asset_code),
+                "UPDATE assets SET delivered_on = ?, serial_number = ?, manufacturer = ?, model = ?, part_number = ?, specifications = ?, updated_at = ? WHERE asset_code = ?",
+                (after["delivered_on"], after["serial_number"], after["manufacturer"], after["model"], after["part_number"], json.dumps(after["specifications"]), changed_at, asset_code),
             )
             conn.execute(
                 """INSERT INTO asset_events
@@ -1203,7 +1233,7 @@ def change_asset_status(
     with get_db() as conn:
         conn.execute("BEGIN IMMEDIATE")
         asset = conn.execute(
-            "SELECT status FROM assets WHERE asset_code = ?", (asset_code,)
+            "SELECT status FROM visible_assets WHERE asset_code = ?", (asset_code,)
         ).fetchone()
         if asset is None:
             raise HTTPException(404, "registered asset not found")
@@ -1242,12 +1272,12 @@ def install_asset(
     with get_db() as conn:
         conn.execute("BEGIN IMMEDIATE")
         component = conn.execute(
-            """SELECT site_type, detailed_location, status FROM assets
+            """SELECT site_type, detailed_location, status FROM visible_assets
                WHERE asset_code = ?""",
             (asset_code,),
         ).fetchone()
         target = conn.execute(
-            """SELECT asset_type, site_type, detailed_location FROM assets
+            """SELECT asset_type, site_type, detailed_location FROM visible_assets
                WHERE asset_code = ?""",
             (assignment.target_asset_code,),
         ).fetchone()
@@ -1312,7 +1342,7 @@ def remove_asset_assignment(
         conn.execute("BEGIN IMMEDIATE")
         require_site(conn, removal.site_type)
         asset = conn.execute(
-            "SELECT site_type, detailed_location FROM assets WHERE asset_code = ?",
+            "SELECT site_type, detailed_location FROM visible_assets WHERE asset_code = ?",
             (asset_code,),
         ).fetchone()
         active = conn.execute(
@@ -1371,7 +1401,7 @@ def move_asset(
         conn.execute("BEGIN IMMEDIATE")
         require_site(conn, movement.site_type)
         current = conn.execute(
-            """SELECT site_type, detailed_location FROM assets
+            """SELECT site_type, detailed_location FROM visible_assets
                WHERE asset_code = ?""",
             (asset_code,),
         ).fetchone()
@@ -1411,7 +1441,7 @@ def move_asset(
 def asset_history(asset_code: str):
     with get_db() as conn:
         exists = conn.execute(
-            "SELECT 1 FROM assets WHERE asset_code = ?", (asset_code,)
+            "SELECT 1 FROM visible_assets WHERE asset_code = ?", (asset_code,)
         ).fetchone()
         if exists is None:
             raise HTTPException(404, "registered asset not found")
@@ -1458,7 +1488,7 @@ def register_asset(
         conn.execute("BEGIN IMMEDIATE")
         require_site(conn, registration.site_type)
         label = conn.execute(
-            """SELECT registration_status FROM asset_labels
+            """SELECT registration_status FROM visible_asset_labels
                WHERE asset_code = ?""",
             (asset_code,),
         ).fetchone()
@@ -1482,7 +1512,7 @@ def register_asset(
             raise HTTPException(422, "unsupported asset code")
         if label["registration_status"] != "UNASSIGNED":
             existing = conn.execute(
-                """SELECT asset_type, status, site_type FROM assets
+                """SELECT asset_type, status, site_type FROM visible_assets
                    WHERE asset_code = ?""",
                 (asset_code,),
             ).fetchone()

@@ -126,6 +126,7 @@ async function renderSpecifications(asset) {
 
 
 function showDetail(asset) {
+  $("#delete-error").textContent = "";
   currentAsset = asset;
   renderSpecifications(asset);
   $("#detail-code").textContent = asset.asset_code;
@@ -133,6 +134,8 @@ function showDetail(asset) {
   $("#detail-status").textContent = STATUS_LABELS[asset.status] || asset.status;
   $("#detail-site").textContent = siteLabel(asset.site_type);
   $("#detail-location").textContent = asset.detailed_location || "미지정";
+  $("#detail-delivered-on").textContent = asset.delivered_on || "미입력";
+  $("#detail-delivered-on").classList.toggle("muted", !asset.delivered_on);
   $("#detail-serial").textContent = asset.serial_number || "미입력";
   $("#detail-part-number").textContent = asset.part_number || "미입력";
   $("#detail-part-number").classList.toggle("muted", !asset.part_number);
@@ -303,6 +306,25 @@ function goHome() {
   requestAnimationFrame(() => $("#asset-code").focus());
 }
 
+$("#delete-asset").addEventListener("click", async event => {
+  const code = currentAsset.asset_code;
+  if (!confirm(code + " 자산을 삭제할까요? 재고와 QR 출력 목록에서 제외되며 이 ID로 조회할 수 없습니다.")) return;
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    await request("/assets/" + encodeURIComponent(code), {method: "DELETE"});
+  } catch (error) {
+    $("#delete-error").textContent = error.status === 403 ? "삭제하려면 관리자 권한이 필요합니다." : error.message;
+    return;
+  } finally {
+    button.disabled = false;
+  }
+  localStorage.setItem("infrastock-recent", JSON.stringify(getRecent().filter(item => item.asset_code !== code)));
+  currentAsset = null;
+  goHome();
+  announce(code + " 자산을 삭제했습니다.");
+});
+
 function backToDetail() { showDetail(currentAsset); }
 
 function openMove() {
@@ -387,6 +409,7 @@ $("#open-move").addEventListener("click", openMove);
 $("#open-details").addEventListener("click", async () => {
   const asset = currentAsset;
   $("#edit-details-code").textContent = currentAsset.asset_code;
+  $("#edit-delivered-on").value = currentAsset.delivered_on || "";
   $("#edit-serial").value = currentAsset.serial_number || "";
   $("#edit-manufacturer").value = currentAsset.manufacturer || "";
   $("#edit-model").value = currentAsset.model || "";
@@ -414,7 +437,7 @@ $("#edit-details-form").addEventListener("submit", async (event) => {
   try {
     const details = await request(`/assets/${encodeURIComponent(currentAsset.asset_code)}/details`, {
       method: "PATCH",
-      body: JSON.stringify({ serial_number: $("#edit-serial").value.trim(), manufacturer: $("#edit-manufacturer").value.trim(), model: $("#edit-model").value.trim(), part_number: $("#edit-part-number").value.trim(), specifications: readSpecificationForm() }),
+      body: JSON.stringify({ delivered_on: $("#edit-delivered-on").value || null, serial_number: $("#edit-serial").value.trim(), manufacturer: $("#edit-manufacturer").value.trim(), model: $("#edit-model").value.trim(), part_number: $("#edit-part-number").value.trim(), specifications: readSpecificationForm() }),
     });
     showDetail({ ...currentAsset, ...details });
     announce("자산 정보를 저장했습니다.");

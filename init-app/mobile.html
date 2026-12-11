@@ -10,7 +10,7 @@
   <link rel="icon" href="/icon-192.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/mobile.css?v=inventory-nav-1">
   <script src="/specification-form.js" defer></script>
-  <script src="/mobile.js?v=batch-specs-1" defer></script>
+  <script src="/mobile.js?v=asset-delete-1" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">본문으로 건너뛰기</a>
@@ -154,6 +154,7 @@
         <dl class="detail-list">
           <div><dt>현재 Site</dt><dd id="detail-site"></dd></div>
           <div><dt>상세 위치</dt><dd id="detail-location" class="muted">미지정</dd></div>
+          <div><dt>납품일</dt><dd id="detail-delivered-on" class="muted">미입력</dd></div>
           <div><dt>Serial</dt><dd id="detail-serial" class="muted">미입력</dd></div>
           <div><dt>P/N</dt><dd id="detail-part-number" class="muted">미입력</dd></div>
           <div><dt>제조사 · 모델</dt><dd id="detail-manufacturer-model" class="muted">미입력</dd></div>
@@ -170,12 +171,15 @@
       <button id="open-install" class="button secondary full-width assignment-button" type="button">서버 장착</button>
       <button id="open-remove" class="button secondary full-width assignment-button" type="button" hidden>서버 탈착</button>
       <button id="detail-scan-next" class="button primary full-width" type="button">다음 QR 등록</button>
+      <button id="delete-asset" class="button secondary full-width assignment-button" type="button">자산 삭제</button>
+      <p id="delete-error" class="field-error" role="alert"></p>
     </section>
 
     <section id="screen-edit-details" class="screen has-sticky-action" hidden aria-labelledby="edit-details-title">
       <div class="screen-topbar"><button class="back-button" type="button" data-back-detail aria-label="자산 상세로 돌아가기">←</button><div><h1 id="edit-details-title">정보 수정</h1></div></div>
       <p id="edit-details-code" class="form-note"></p>
       <form id="edit-details-form">
+        <div class="form-field"><label for="edit-delivered-on">납품일</label><input id="edit-delivered-on" type="date"></div>
         <div class="form-field"><label for="edit-serial">Serial</label><input id="edit-serial" type="text" maxlength="240" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="제조사 일련번호"></div>
         <div class="form-field"><label for="edit-manufacturer">제조사</label><input id="edit-manufacturer" type="text" maxlength="240" placeholder="예: Dell"></div>
         <div class="form-field"><label for="edit-model">모델</label><input id="edit-model" type="text" maxlength="240" placeholder="예: PowerEdge R750"></div>
