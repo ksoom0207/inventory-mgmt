@@ -12,7 +12,149 @@ async function loadSites(){sites=await api("/sites");const select=$("#stock-site
 function populateTypes(){const select=$("#stock-type"),selected=select.value,types=[...new Set(inventory.items.map(x=>x.asset_type))].sort();select.innerHTML='<option value="">전체 유형</option>'+types.map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join("");if(types.includes(selected))select.value=selected}
 function renderInventory(){const items=filtered(),metrics=[["등록 자산",sum(items,"registered"),""],["정상 재고",sum(items,"normal"),""],["사용 가능",sum(items,"available"),""],["장애 자산",sum(items,"faulty"),"fault"]];$("#stock-cards").innerHTML=metrics.map(([l,v,k])=>`<article class="metric ${k}"><span class="label">${l}</span><strong class="value">${v.toLocaleString("ko-KR")}</strong></article>`).join("");const faulty=sum(items,"faulty");$("#fault-notice").hidden=!faulty;$("#fault-title").textContent=`장애 자산 ${faulty.toLocaleString("ko-KR")}개가 별도로 분리되어 있습니다.`;$("#row-count").textContent=`${items.length}개 그룹`;const body=$("#stock-body");$("#stock-empty").hidden=!!items.length;body.closest(".table-wrap").hidden=!items.length;body.innerHTML=items.map(x=>`<tr><td data-label="자산 유형"><strong>${esc(x.asset_type)}</strong></td><td data-label="사양">${esc(x.specification_label||"—")}</td><td data-label="Site">${esc(siteLabel(x.site_type))}</td><td data-label="정상 재고" class="number">${x.normal}</td><td data-label="사용 가능" class="number">${x.available}</td><td data-label="사용 중" class="number">${x.in_use}</td><td data-label="장애" class="number ${x.faulty?"fault-number":""}">${x.faulty}</td><td data-label="폐기" class="number">${x.disposed}</td><td><button class="button secondary small" type="button" data-view-assets data-type="${esc(x.asset_type)}" data-site="${esc(x.site_type)}" data-group="${esc(x.group_key||"")}" data-specification="${esc(x.specification_label||"")}">자산 보기</button></td></tr>`).join("")}
 async function loadInventory(){const b=$("#refresh-stock");b.disabled=true;try{inventory=await api("/inventory/summary?group_by=specification");populateTypes();renderInventory();$("#updated-at").textContent=`${new Date().toLocaleString("ko-KR")} 갱신`}catch(e){toast(`재고 현황을 불러오지 못했습니다: ${e.message}`)}finally{b.disabled=false}}
-async function openAssets(type,site,groupKey="",specification=""){const dialog=$("#asset-dialog");$("#asset-dialog-title").textContent=[type,siteLabel(site),specification].filter(Boolean).join(" · ");$("#asset-list").innerHTML='<p class="empty-state">자산 목록을 불러오는 중입니다.</p>';dialog.showModal();try{const list=await api(`/assets?${new URLSearchParams({asset_type:type,site_type:site,...(groupKey?{group_key:groupKey}:{})})}`);$("#asset-list").innerHTML=list.length?list.map(x=>`<a class="asset-row" href="/a/${encodeURIComponent(x.asset_code)}"><span><strong>${esc(x.asset_code)}</strong><small>${esc(x.asset_type)} · ${esc(siteLabel(x.site_type))}</small><small>입고일 · ${esc(x.delivered_on || "미입력")}</small></span><span class="status ${x.status.toLowerCase()}">${esc(STATUS_LABELS[x.status]||x.status)}</span></a>`).join(""):'<div class="empty-state"><h3>해당 자산이 없습니다</h3></div>'}catch(e){$("#asset-list").innerHTML=`<div class="empty-state"><h3>목록을 불러오지 못했습니다</h3><p>${esc(e.message)}</p></div>`}}
+let assetListVersion = 0;
+const assetList = $("#asset-list");
+const bulkDialog = $("#bulk-dialog");
+const bulkForm = $("#bulk-form");
+
+function updateSelection() {
+  const total = assetList.querySelectorAll("input").length;
+  const count = assetList.querySelectorAll("input:checked").length;
+  $("#bulk-all").disabled = !total;
+  $("#bulk-all").checked = count > 0 && count === total;
+  $("#bulk-all").indeterminate = count > 0 && count < total;
+  $("#bulk-count").textContent = count + "건 선택";
+  $("#bulk-edit").disabled = $("#bulk-install").disabled = !count;
+}
+
+$("#bulk-all").addEventListener("change", event => {
+  assetList.querySelectorAll("input").forEach(box => box.checked = event.target.checked);
+  updateSelection();
+});
+assetList.addEventListener("change", updateSelection);
+
+async function openAssets(type, site, groupKey = "", specification = "") {
+  const version = ++assetListVersion;
+  const dialog = $("#asset-dialog");
+  $("#asset-dialog-title").textContent = [type, siteLabel(site), specification].filter(Boolean).join(" · ");
+  assetList.dataset.type = type;
+  assetList.dataset.site = site;
+  $("#bulk-install").hidden = type === "SERVER";
+  assetList.textContent = "자산 목록을 불러오는 중입니다.";
+  updateSelection();
+  dialog.showModal();
+  try {
+    const params = new URLSearchParams({asset_type:type, site_type:site});
+    if (groupKey) params.set("group_key", groupKey);
+    const list = await api("/assets?" + params);
+    if (version !== assetListVersion) return;
+    assetList.innerHTML = list.map(x => `
+      <div class="bulk-row">
+        <input type="checkbox" value="${esc(x.asset_code)}" aria-label="${esc(x.asset_code)} 선택">
+        <a class="asset-row" href="/a/${encodeURIComponent(x.asset_code)}">
+          <span><strong>${esc(x.asset_code)}</strong>
+            <small>${esc(x.asset_type)} · ${esc(siteLabel(x.site_type))}</small>
+            <small>입고일 · ${esc(x.delivered_on || "미입력")}</small>
+          </span>
+          <span class="status ${x.status.toLowerCase()}">${esc(STATUS_LABELS[x.status] || x.status)}</span>
+        </a>
+      </div>`).join("") || "해당 자산이 없습니다.";
+    updateSelection();
+  } catch (error) {
+    if (version === assetListVersion) assetList.textContent = error.message;
+  }
+}
+
+let bulkVersion = 0;
+async function openBulk(install) {
+  const version = ++bulkVersion;
+  const codes = [...assetList.querySelectorAll("input:checked")].map(box => box.value);
+  bulkForm.reset();
+  $("#bulk-error").textContent = "";
+  $("#bulk-title").textContent = codes.length + (install ? "건 서버 장착" : "건 일괄 수정");
+  $("#bulk-server-fields").hidden = $("#bulk-server").disabled = !install;
+  $("#bulk-edit-fields").hidden = install;
+  $("#bulk-spec-fields").replaceChildren();
+  const save = $("#bulk-save");
+  save.disabled = true;
+  save.textContent = "불러오는 중…";
+  const server = $("#bulk-server");
+  server.replaceChildren(new Option("서버 선택", ""));
+  bulkDialog.showModal();
+  try {
+    if (install) {
+      const servers = await api("/assets?asset_type=SERVER");
+      if (version !== bulkVersion) return;
+      if (!servers.length) throw Error("등록된 서버가 없습니다.");
+      for (const item of servers) {
+        server.add(new Option(item.asset_code + " · " + siteLabel(item.site_type), item.asset_code));
+      }
+    } else {
+      const status = $("#bulk-status");
+      status.replaceChildren(new Option("기존 상태 유지", ""));
+      for (const [value, label] of Object.entries(STATUS_LABELS)) status.add(new Option(label, value));
+      const site = $("#bulk-site");
+      site.replaceChildren(new Option("기존 Site 유지", ""));
+      for (const item of sites) {
+        if (item.code !== assetList.dataset.site) site.add(new Option(siteLabel(item.code), item.code));
+      }
+      batchSpecSchema ??= await api("/asset-specifications");
+      if (version !== bulkVersion) return;
+      renderSpecificationForm($("#bulk-spec-fields"), {asset_type: assetList.dataset.type}, batchSpecSchema, "bulk-spec");
+    }
+    save.disabled = false;
+    save.textContent = codes.length + (install ? "건 장착" : "건 수정");
+  } catch (error) {
+    if (version !== bulkVersion) return;
+    $("#bulk-error").textContent = error.message;
+    save.textContent = "저장 불가";
+    return;
+  }
+  bulkForm.onsubmit = async event => {
+    event.preventDefault();
+    if (save.disabled) return;
+    const payload = {asset_codes: codes};
+    if (install) {
+      payload.installation = {target_asset_code: server.value};
+    } else {
+      const details = {};
+      for (const [key, value] of new FormData(bulkForm)) {
+        if (value.trim()) details[key] = value.trim();
+      }
+      const specs = readSpecificationForm($("#bulk-spec-fields"));
+      if (Object.keys(specs).length) details.specifications = specs;
+      if (Object.keys(details).length) payload.details = details;
+      if ($("#bulk-status").value) payload.status_change = {status: $("#bulk-status").value};
+      if ($("#bulk-site").value) payload.movement = {site_type: $("#bulk-site").value};
+      if (!payload.details && !payload.status_change && !payload.movement) {
+        $("#bulk-error").textContent = "수정할 항목을 입력하세요.";
+        return;
+      }
+    }
+    const question = install ? server.value + "에 " + codes.length + "건을 장착할까요?" :
+      "선택한 자산 " + codes.length + "건을 수정할까요?";
+    if (!confirm(question)) return;
+    save.disabled = $("#bulk-close").disabled = true;
+    try {
+      await api("/assets/bulk", {method:"POST", body:JSON.stringify(payload)});
+      bulkDialog.close();
+      $("#asset-dialog").close();
+      toast(save.textContent + " 완료");
+      await loadInventory();
+    } catch (error) {
+      $("#bulk-error").textContent = "저장 실패 · " + error.message;
+    } finally {
+      save.disabled = $("#bulk-close").disabled = false;
+    }
+  };
+}
+bulkDialog.addEventListener("cancel", event => {
+  if ($("#bulk-close").disabled) event.preventDefault();
+});
+$("#bulk-close").addEventListener("click", () => bulkDialog.close());
+$("#bulk-edit").addEventListener("click", () => openBulk(false));
+$("#bulk-install").addEventListener("click", () => openBulk(true));
+
 function asOf(prices,date){return prices.filter(x=>x.date<=date).sort((a,b)=>b.date.localeCompare(a.date))[0]||null}
 function renderQuotes(){const q=$("#quote-search").value.trim().toLowerCase(),date=$("#quote-date").value||today(),rows=quoteParts.filter(x=>!q||x.name.toLowerCase().includes(q)||x.category.toLowerCase().includes(q)||(x.part_number||"").toLowerCase().includes(q)),body=$("#quote-body");$("#quote-empty").hidden=!!rows.length;body.closest(".table-wrap").hidden=!rows.length;body.innerHTML=rows.map(x=>{const p=asOf(x.prices,date);return`<tr><td data-label="부품명"><input aria-label="${esc(x.name)} 부품명" value="${esc(x.name)}" data-quote-name="${esc(x.id)}"></td><td data-label="카테고리">${esc(x.category)}</td><td data-label="P/N"><input aria-label="${esc(x.name)} P/N" value="${esc(x.part_number||"")}" data-quote-part-number="${esc(x.id)}"></td><td data-label="기준 단가" class="number"><input aria-label="${esc(x.name)} 기준 단가" inputmode="numeric" value="${p?p.price.toLocaleString("ko-KR"):""}" data-quote-price="${esc(x.id)}"></td><td><button class="button danger small" type="button" data-delete-quote="${esc(x.id)}">삭제</button></td></tr>`}).join("")}
 async function loadQuotes(){try{quoteParts=await api("/quotes");renderQuotes();document.dispatchEvent(new Event("quote-catalog-changed"))}catch(e){toast(`견적을 불러오지 못했습니다: ${e.message}`)}}
@@ -92,7 +234,8 @@ $("#label-issue-form").addEventListener("submit", async event => {
   try {
     const created = await api("/assets", {method:"POST", body:JSON.stringify({
       asset_type: $("#label-asset-type").value, site_type: $("#label-site").value,
-      specifications: readSpecificationForm(),
+      specifications: readSpecificationForm($("#batch-spec-fields")),
+      delivered_on: $("#label-delivered-on").value || null,
       code_prefix: $("#label-code-prefix").value, quantity, serial_number: serial || null,
       manufacturer: $("#label-manufacturer").value.trim() || null,
       model: $("#label-model").value.trim() || null, part_number: $("#label-part-number").value.trim() || null

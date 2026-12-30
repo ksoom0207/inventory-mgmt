@@ -1,14 +1,14 @@
-function renderSpecificationForm(container, asset, schema) {
+function renderSpecificationForm(container, asset, schema, prefix = "spec") {
   container.replaceChildren();
   for (const key of [...(schema.types[asset.asset_type] || []), "notes"]) {
     const field = schema.fields[key], saved = asset.specifications?.[key];
     const group = document.createElement("div");
     group.className = "form-field field";
     const label = document.createElement("label");
-    label.htmlFor = `spec-${key}`;
+    label.htmlFor = `${prefix}-${key}`;
     label.textContent = field.label;
     const input = document.createElement(field.options ? "select" : field.text ? "textarea" : "input");
-    input.id = `spec-${key}`;
+    input.id = `${prefix}-${key}`;
     input.dataset.specKey = key;
     if (field.options) {
       input.add(new Option("미입력", ""));
@@ -31,10 +31,10 @@ function renderSpecificationForm(container, asset, schema) {
     group.append(label, input);
     if (field.units) {
       const unitLabel = document.createElement("label");
-      unitLabel.htmlFor = `spec-${key}-unit`;
+      unitLabel.htmlFor = `${prefix}-${key}-unit`;
       unitLabel.textContent = `${field.label} 단위`;
       const unit = document.createElement("select");
-      unit.id = `spec-${key}-unit`;
+      unit.id = `${prefix}-${key}-unit`;
       field.units.forEach(value => unit.add(new Option(value, value)));
       unit.value = saved?.unit || field.units[0];
       group.append(unitLabel, unit);
@@ -43,11 +43,11 @@ function renderSpecificationForm(container, asset, schema) {
   }
 }
 
-function readSpecificationForm() {
+function readSpecificationForm(container = document) {
   const values = {};
-  document.querySelectorAll("[data-spec-key]").forEach(input => {
+  container.querySelectorAll("[data-spec-key]").forEach(input => {
     if (!input.value.trim()) return;
-    const key = input.dataset.specKey, unit = document.getElementById(`spec-${key}-unit`);
+    const key = input.dataset.specKey, unit = document.getElementById(`${input.id}-unit`);
     values[key] = unit ? { value: Number(input.value), unit: unit.value } : input.value.trim();
   });
   return values;

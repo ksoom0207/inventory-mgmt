@@ -434,6 +434,7 @@ class AssetCreateIn(BaseModel):
     site_type: str = Field(min_length=2, max_length=24, pattern=r"^[A-Z][A-Z0-9_-]*$")
     code_prefix: Optional[str] = Field(default=None, min_length=2, max_length=8, pattern=r"^[A-Z][A-Z0-9]{1,7}$")
     quantity: int = Field(default=1, ge=1, le=500)
+    delivered_on: Optional[date] = None
     serial_number: Optional[str] = Field(default=None, max_length=240)
     manufacturer: Optional[str] = Field(default=None, max_length=240)
     model: Optional[str] = Field(default=None, max_length=240)
@@ -1069,6 +1070,7 @@ def create_asset(asset: AssetCreateIn, actor: str = Depends(require_admin)):
         key: (getattr(asset, key) or "").strip() or None
         for key in ("serial_number", "manufacturer", "model", "part_number")
     }
+    details["delivered_on"] = asset.delivered_on.isoformat() if asset.delivered_on else None
     specs = validate_specifications(asset.asset_type, asset.specifications)
     encoded_specs = json.dumps(specs, ensure_ascii=False)
     if asset.quantity > 1 and details["serial_number"]:
@@ -1114,11 +1116,11 @@ def create_asset(asset: AssetCreateIn, actor: str = Depends(require_admin)):
             conn.execute(
                 """INSERT INTO assets
                    (asset_code, asset_type, status, site_type, serial_number, manufacturer,
-                    model, part_number, specifications, created_at, updated_at)
-                   VALUES (?, ?, 'AVAILABLE', ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    model, part_number, delivered_on, specifications, created_at, updated_at)
+                   VALUES (?, ?, 'AVAILABLE', ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (asset_code, asset.asset_type, asset.site_type, details["serial_number"],
                  details["manufacturer"], details["model"], details["part_number"],
-                 encoded_specs, created_at, created_at),
+                 details["delivered_on"], encoded_specs, created_at, created_at),
             )
             conn.execute(
                 """INSERT INTO asset_events
@@ -1190,38 +1192,44 @@ def update_asset_details(
     patch: AssetDetailsPatch,
     actor: str = Depends(require_operator),
 ):
+    with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        return _update_asset_details(conn, asset_code, patch, actor)
+
+
+def _update_asset_details(conn, asset_code: str, patch: AssetDetailsPatch, actor: str, *, merge_specs=False):
     raw_changes = patch.model_dump(mode="json", exclude_unset=True)
     specifications = raw_changes.pop("specifications", None)
     changes = {
         key: value.strip() or None if value is not None else None
         for key, value in raw_changes.items()
     }
-    with get_db() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute(
-            "SELECT delivered_on, serial_number, manufacturer, model, part_number, specifications, asset_type FROM visible_assets WHERE asset_code = ?",
-            (asset_code,),
-        ).fetchone()
-        if row is None:
-            raise HTTPException(404, "registered asset not found")
-        before = dict(row)
-        asset_type = before.pop("asset_type")
-        before["specifications"] = json.loads(before["specifications"])
-        if "specifications" in patch.model_fields_set:
-            changes["specifications"] = validate_specifications(asset_type, specifications)
-        after = {**before, **changes}
-        if before != after:
-            changed_at = datetime.now(timezone.utc).isoformat()
-            conn.execute(
-                "UPDATE assets SET delivered_on = ?, serial_number = ?, manufacturer = ?, model = ?, part_number = ?, specifications = ?, updated_at = ? WHERE asset_code = ?",
-                (after["delivered_on"], after["serial_number"], after["manufacturer"], after["model"], after["part_number"], json.dumps(after["specifications"]), changed_at, asset_code),
-            )
-            conn.execute(
-                """INSERT INTO asset_events
-                   (asset_code, action, before_data, after_data, actor, created_at)
-                   VALUES (?, 'DETAILS_CHANGE', ?, ?, ?, ?)""",
-                (asset_code, json.dumps(before), json.dumps(after), actor, changed_at),
-            )
+    row = conn.execute(
+        "SELECT delivered_on, serial_number, manufacturer, model, part_number, specifications, asset_type FROM visible_assets WHERE asset_code = ?",
+        (asset_code,),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(404, "registered asset not found")
+    before = dict(row)
+    asset_type = before.pop("asset_type")
+    before["specifications"] = json.loads(before["specifications"])
+    if "specifications" in patch.model_fields_set:
+        changes["specifications"] = validate_specifications(asset_type, specifications)
+        if merge_specs:
+            changes["specifications"] = {**before["specifications"], **changes["specifications"]}
+    after = {**before, **changes}
+    if before != after:
+        changed_at = datetime.now(timezone.utc).isoformat()
+        conn.execute(
+            "UPDATE assets SET delivered_on = ?, serial_number = ?, manufacturer = ?, model = ?, part_number = ?, specifications = ?, updated_at = ? WHERE asset_code = ?",
+            (after["delivered_on"], after["serial_number"], after["manufacturer"], after["model"], after["part_number"], json.dumps(after["specifications"]), changed_at, asset_code),
+        )
+        conn.execute(
+            """INSERT INTO asset_events
+               (asset_code, action, before_data, after_data, actor, created_at)
+               VALUES (?, 'DETAILS_CHANGE', ?, ?, ?, ?)""",
+            (asset_code, json.dumps(before), json.dumps(after), actor, changed_at),
+        )
     return {"asset_code": asset_code, **after}
 
 
@@ -1231,34 +1239,38 @@ def change_asset_status(
     patch: AssetStatusPatch,
     actor: str = Depends(require_operator),
 ):
-    memo = patch.memo.strip() if patch.memo else None
     with get_db() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        asset = conn.execute(
-            "SELECT status FROM visible_assets WHERE asset_code = ?", (asset_code,)
-        ).fetchone()
-        if asset is None:
-            raise HTTPException(404, "registered asset not found")
-        if asset["status"] == patch.status:
-            return {"asset_code": asset_code, "status": patch.status}
-        changed_at = datetime.now(timezone.utc).isoformat()
-        conn.execute(
-            "UPDATE assets SET status = ?, updated_at = ? WHERE asset_code = ?",
-            (patch.status, changed_at, asset_code),
-        )
-        conn.execute(
-            """INSERT INTO asset_events
-               (asset_code, action, before_data, after_data, actor, memo, created_at)
-               VALUES (?, 'STATUS_CHANGE', ?, ?, ?, ?, ?)""",
-            (
-                asset_code,
-                json.dumps({"status": asset["status"]}),
-                json.dumps({"status": patch.status}),
-                actor,
-                memo,
-                changed_at,
-            ),
-        )
+        return _change_asset_status(conn, asset_code, patch, actor)
+
+
+def _change_asset_status(conn, asset_code: str, patch: AssetStatusPatch, actor: str):
+    memo = patch.memo.strip() if patch.memo else None
+    asset = conn.execute(
+        "SELECT status FROM visible_assets WHERE asset_code = ?", (asset_code,)
+    ).fetchone()
+    if asset is None:
+        raise HTTPException(404, "registered asset not found")
+    if asset["status"] == patch.status:
+        return {"asset_code": asset_code, "status": patch.status}
+    changed_at = datetime.now(timezone.utc).isoformat()
+    conn.execute(
+        "UPDATE assets SET status = ?, updated_at = ? WHERE asset_code = ?",
+        (patch.status, changed_at, asset_code),
+    )
+    conn.execute(
+        """INSERT INTO asset_events
+           (asset_code, action, before_data, after_data, actor, memo, created_at)
+           VALUES (?, 'STATUS_CHANGE', ?, ?, ?, ?, ?)""",
+        (
+            asset_code,
+            json.dumps({"status": asset["status"]}),
+            json.dumps({"status": patch.status}),
+            actor,
+            memo,
+            changed_at,
+        ),
+    )
     return {"asset_code": asset_code, "status": patch.status}
 
 
@@ -1268,60 +1280,64 @@ def install_asset(
     assignment: AssignmentIn,
     actor: str = Depends(require_operator),
 ):
+    with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        return _install_asset(conn, asset_code, assignment, actor)
+
+
+def _install_asset(conn, asset_code: str, assignment: AssignmentIn, actor: str):
     if asset_code == assignment.target_asset_code:
         raise HTTPException(422, "asset cannot be assigned to itself")
     slot = assignment.slot.strip() if assignment.slot else None
-    with get_db() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        component = conn.execute(
-            """SELECT site_type, detailed_location, status FROM visible_assets
-               WHERE asset_code = ?""",
-            (asset_code,),
-        ).fetchone()
-        target = conn.execute(
-            """SELECT asset_type, site_type, detailed_location FROM visible_assets
-               WHERE asset_code = ?""",
-            (assignment.target_asset_code,),
-        ).fetchone()
-        if component is None:
-            raise HTTPException(404, "component asset not found")
-        if target is None or target["asset_type"] != "SERVER":
-            raise HTTPException(422, "assignment target must be a registered SERVER")
-        active = conn.execute(
-            """SELECT 1 FROM assignments
-               WHERE asset_code = ? AND removed_at IS NULL""",
-            (asset_code,),
-        ).fetchone()
-        if active is not None:
-            raise HTTPException(409, "asset already has an active assignment")
-        installed_at = datetime.now(timezone.utc).isoformat()
-        conn.execute(
-            """INSERT INTO assignments
-               (asset_code, target_asset_code, slot, installed_at, installed_by)
-               VALUES (?, ?, ?, ?, ?)""",
-            (asset_code, assignment.target_asset_code, slot, installed_at, actor),
-        )
-        conn.execute(
-            """INSERT INTO asset_movements
-               (asset_code, action, from_site_type, from_detailed_location,
-                to_site_type, to_detailed_location, actor, memo, created_at)
-               VALUES (?, 'INSTALL', ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                asset_code,
-                component["site_type"],
-                component["detailed_location"],
-                target["site_type"],
-                target["detailed_location"],
-                actor,
-                f"{assignment.target_asset_code}{' / ' + slot if slot else ''}",
-                installed_at,
-            ),
-        )
-        conn.execute(
-            """UPDATE assets SET status = 'IN_USE', site_type = ?,
-                      detailed_location = ?, updated_at = ? WHERE asset_code = ?""",
-            (target["site_type"], target["detailed_location"], installed_at, asset_code),
-        )
+    component = conn.execute(
+        """SELECT site_type, detailed_location, status FROM visible_assets
+           WHERE asset_code = ?""",
+        (asset_code,),
+    ).fetchone()
+    target = conn.execute(
+        """SELECT asset_type, site_type, detailed_location FROM visible_assets
+           WHERE asset_code = ?""",
+        (assignment.target_asset_code,),
+    ).fetchone()
+    if component is None:
+        raise HTTPException(404, "component asset not found")
+    if target is None or target["asset_type"] != "SERVER":
+        raise HTTPException(422, "assignment target must be a registered SERVER")
+    active = conn.execute(
+        """SELECT 1 FROM assignments
+           WHERE asset_code = ? AND removed_at IS NULL""",
+        (asset_code,),
+    ).fetchone()
+    if active is not None:
+        raise HTTPException(409, "asset already has an active assignment")
+    installed_at = datetime.now(timezone.utc).isoformat()
+    conn.execute(
+        """INSERT INTO assignments
+           (asset_code, target_asset_code, slot, installed_at, installed_by)
+           VALUES (?, ?, ?, ?, ?)""",
+        (asset_code, assignment.target_asset_code, slot, installed_at, actor),
+    )
+    conn.execute(
+        """INSERT INTO asset_movements
+           (asset_code, action, from_site_type, from_detailed_location,
+            to_site_type, to_detailed_location, actor, memo, created_at)
+           VALUES (?, 'INSTALL', ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            asset_code,
+            component["site_type"],
+            component["detailed_location"],
+            target["site_type"],
+            target["detailed_location"],
+            actor,
+            f"{assignment.target_asset_code}{' / ' + slot if slot else ''}",
+            installed_at,
+        ),
+    )
+    conn.execute(
+        """UPDATE assets SET status = 'IN_USE', site_type = ?,
+                  detailed_location = ?, updated_at = ? WHERE asset_code = ?""",
+        (target["site_type"], target["detailed_location"], installed_at, asset_code),
+    )
     return {
         "asset_code": asset_code,
         "status": "IN_USE",
@@ -1397,46 +1413,93 @@ def move_asset(
     movement: AssetMovementIn,
     actor: str = Depends(require_operator),
 ):
-    detailed_location = movement.detailed_location.strip() if movement.detailed_location else None
-    memo = movement.memo.strip() if movement.memo else None
     with get_db() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        require_site(conn, movement.site_type)
-        current = conn.execute(
-            """SELECT site_type, detailed_location FROM visible_assets
-               WHERE asset_code = ?""",
-            (asset_code,),
-        ).fetchone()
-        if current is None:
-            raise HTTPException(404, "registered asset not found")
-        created_at = datetime.now(timezone.utc).isoformat()
-        conn.execute(
-            """INSERT INTO asset_movements
-               (asset_code, action, from_site_type, from_detailed_location,
-                to_site_type, to_detailed_location, actor, memo, created_at)
-               VALUES (?, 'MOVE', ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                asset_code,
-                current["site_type"],
-                current["detailed_location"],
-                movement.site_type,
-                detailed_location,
-                actor,
-                memo,
-                created_at,
-            ),
-        )
-        conn.execute(
-            """UPDATE assets
-               SET site_type = ?, detailed_location = ?, updated_at = ?
-               WHERE asset_code = ?""",
-            (movement.site_type, detailed_location, created_at, asset_code),
-        )
+        return _move_asset(conn, asset_code, movement, actor)
+
+
+def _move_asset(conn, asset_code: str, movement: AssetMovementIn, actor: str):
+    detailed_location = movement.detailed_location.strip() if movement.detailed_location else None
+    memo = movement.memo.strip() if movement.memo else None
+    require_site(conn, movement.site_type)
+    current = conn.execute(
+        """SELECT site_type, detailed_location FROM visible_assets
+           WHERE asset_code = ?""",
+        (asset_code,),
+    ).fetchone()
+    if current is None:
+        raise HTTPException(404, "registered asset not found")
+    created_at = datetime.now(timezone.utc).isoformat()
+    conn.execute(
+        """INSERT INTO asset_movements
+           (asset_code, action, from_site_type, from_detailed_location,
+            to_site_type, to_detailed_location, actor, memo, created_at)
+           VALUES (?, 'MOVE', ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            asset_code,
+            current["site_type"],
+            current["detailed_location"],
+            movement.site_type,
+            detailed_location,
+            actor,
+            memo,
+            created_at,
+        ),
+    )
+    conn.execute(
+        """UPDATE assets
+           SET site_type = ?, detailed_location = ?, updated_at = ?
+           WHERE asset_code = ?""",
+        (movement.site_type, detailed_location, created_at, asset_code),
+    )
     return {
         "asset_code": asset_code,
         "site_type": movement.site_type,
         "detailed_location": detailed_location,
     }
+
+
+class BulkAssetEdit(BaseModel):
+    model_config = {"extra": "forbid"}
+    asset_codes: list[str] = Field(min_length=1)
+    details: Optional[AssetDetailsPatch] = None
+    status_change: Optional[AssetStatusPatch] = None
+    movement: Optional[AssetMovementIn] = None
+    installation: Optional[AssignmentIn] = None
+
+
+@app.post("/api/assets/bulk")
+def edit_assets(edit: BulkAssetEdit, actor: str = Depends(require_operator)):
+    if len(set(edit.asset_codes)) != len(edit.asset_codes):
+        raise HTTPException(422, "중복 선택된 자산이 있습니다.")
+    if edit.details and "serial_number" in edit.details.model_fields_set:
+        raise HTTPException(422, "시리얼 번호는 개별 자산에서 수정하세요.")
+    if edit.installation:
+        if edit.status_change or edit.movement or edit.installation.slot:
+            raise HTTPException(422, "일괄 장착 시 상태, 위치, 슬롯은 따로 지정할 수 없습니다.")
+    elif not (edit.status_change or edit.movement or (edit.details and edit.details.model_fields_set)):
+        raise HTTPException(422, "수정할 항목을 입력하세요.")
+
+    with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        for code in edit.asset_codes:
+            try:
+                if edit.details:
+                    _update_asset_details(conn, code, edit.details, actor, merge_specs=True)
+                if edit.installation:
+                    _install_asset(conn, code, edit.installation, actor)
+                if edit.status_change:
+                    _change_asset_status(conn, code, edit.status_change, actor)
+                if edit.movement:
+                    _move_asset(conn, code, edit.movement, actor)
+            except HTTPException as error:
+                message = {
+                    "asset already has an active assignment": "이미 장착된 자산입니다.",
+                    "assignment target must be a registered SERVER": "등록된 서버를 선택하세요.",
+                    "registered asset not found": "등록된 자산을 찾을 수 없습니다.",
+                }.get(error.detail, error.detail)
+                raise HTTPException(error.status_code, f"{code} · {message}") from error
+    return {"quantity": len(edit.asset_codes)}
 
 
 @app.get("/api/assets/{asset_code}/history")

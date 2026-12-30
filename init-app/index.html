@@ -6,9 +6,9 @@
   <meta name="description" content="개별 자산 원장에서 집계한 전체 인프라 재고 현황">
   <title>InfraStock · 전체 재고 현황</title>
   <link rel="icon" href="/icon-192.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/dashboard.css?v=offer-dialog-1">
-  <script src="/specification-form.js" defer></script>
-  <script src="/dashboard.js?v=asset-list-date-1" defer></script>
+  <link rel="stylesheet" href="/dashboard.css?v=bulk-1">
+  <script src="/specification-form.js?v=bulk-1" defer></script>
+  <script src="/dashboard.js?v=bulk-1" defer></script>
   <script src="/purchase-quotes.js?v=offer-dialog-1" defer></script>
 </head>
 <body>
@@ -202,6 +202,7 @@
             <select id="label-site" required><option value="">Site 선택</option></select>
           </div>
           <div class="field"><label for="label-quantity">등록 수량</label><input id="label-quantity" type="number" inputmode="numeric" min="1" max="500" step="1" value="1" required><small>수량별로 서로 다른 QR이 생성됩니다.</small></div>
+          <div class="field"><label for="label-delivered-on">입고일 (선택)</label><input id="label-delivered-on" type="date"><small>여러 개를 등록하면 모두 같은 입고일로 저장됩니다.</small></div>
           <div class="field"><label for="label-serial">Serial Number (1대일 때만)</label><input id="label-serial" maxlength="240" autocomplete="off"><small>여러 대의 Serial은 등록 후 각 자산 상세에서 입력하세요.</small></div>
           <div class="field"><label for="label-manufacturer">제조사 (선택)</label><input id="label-manufacturer" maxlength="240"></div>
           <div class="field"><label for="label-model">모델 (선택)</label><input id="label-model" maxlength="240"></div>
@@ -220,7 +221,39 @@
       <div><span class="eyebrow">Individual assets</span><h2 id="asset-dialog-title">개별 자산</h2></div>
       <button class="icon-button" type="button" data-dialog-close aria-label="개별 자산 목록 닫기"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
     </div>
+    <div class="bulk-bar">
+      <label><input type="checkbox" id="bulk-all"> 전체 선택</label>
+      <span id="bulk-count" role="status"></span>
+      <button class="button secondary small" id="bulk-edit" disabled>일괄 수정</button>
+      <button class="button primary small" id="bulk-install" disabled>서버 장착</button>
+    </div>
     <div id="asset-list" class="asset-list"></div>
+  </dialog>
+  <dialog id="bulk-dialog" aria-labelledby="bulk-title">
+    <div class="dialog-header">
+      <h2 id="bulk-title"></h2>
+      <button class="icon-button" type="button" id="bulk-close" aria-label="닫기">✕</button>
+    </div>
+    <form id="bulk-form">
+      <div id="bulk-server-fields">
+        <div class="field"><label for="bulk-server">장착할 서버</label><select id="bulk-server" required></select></div>
+        <small>선택한 부품을 사용 중으로 변경하고 서버의 Site와 위치를 적용합니다.</small>
+      </div>
+      <div id="bulk-edit-fields">
+        <p>입력한 항목만 선택한 자산에 공통으로 적용됩니다.</p>
+        <div class="bulk-grid">
+          <div class="field"><label for="bulk-status">상태</label><select id="bulk-status"></select></div>
+          <div class="field"><label for="bulk-site">Site 변경 (상세 위치 초기화)</label><select id="bulk-site"></select></div>
+          <div class="field"><label for="bulk-date">입고일</label><input type="date" id="bulk-date" name="delivered_on"></div>
+          <div class="field"><label for="bulk-maker">제조사</label><input id="bulk-maker" name="manufacturer" maxlength="240"></div>
+          <div class="field"><label for="bulk-model">모델</label><input id="bulk-model" name="model" maxlength="240"></div>
+          <div class="field"><label for="bulk-part">P/N</label><input id="bulk-part" name="part_number" maxlength="240"></div>
+        </div>
+        <fieldset id="bulk-specs"><legend>공통 사양</legend><div id="bulk-spec-fields"></div></fieldset>
+      </div>
+      <p id="bulk-error" role="alert"></p>
+      <button class="button primary" id="bulk-save" type="submit"></button>
+    </form>
   </dialog>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 </body>

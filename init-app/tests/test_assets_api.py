@@ -76,6 +76,21 @@ def test_register_multiple_assets_with_one_qr_each(client, asset_type, prefix):
     assert client.post("/api/assets", json={"asset_type": asset_type, "site_type": "IDC"}).json()["asset_code"] == f"{prefix}-00004"
 
 
+@pytest.mark.parametrize("quantity", [1, 5])
+def test_create_assets_with_received_date(client, quantity):
+    payload = {"asset_type": "SSD", "site_type": "IDC", "quantity": quantity}
+    assert client.post("/api/assets", json={**payload, "delivered_on": "2026-02-30"}).status_code == 422
+    received = "2026-02-28"
+    result = client.post("/api/assets", json={**payload, "delivered_on": received})
+    assert result.is_success
+    codes = result.json()["asset_codes"]
+    assert len(codes) == quantity
+    listed = client.get("/api/assets", params={"asset_type": "SSD", "site_type": "IDC"}).json()
+    assert {row["asset_code"] for row in listed if row.get("delivered_on") == received} == set(codes)
+    for code in codes:
+        assert client.get(f"/api/assets/{code}").json()["delivered_on"] == received
+
+
 def test_batch_rejects_shared_serial_and_keeps_sequence(client):
     rejected = client.post("/api/assets", json={
         "asset_type": "SSD", "site_type": "IDC", "quantity": 2, "serial_number": "SN-1",
@@ -1105,3 +1120,45 @@ def test_remove_mistaken_registration(client):
     assert client.patch(path + "/details", json={"model": "test"}).status_code == 404
     assert client.post(path + "/register", json={"asset_type": "SSD", "site_type": "IDC"}).status_code == 404
     assert client.post("/api/assets", json={"asset_type": "SSD", "site_type": "IDC"}).json()["asset_code"] == "ASSET-00002"
+
+
+def test_bulk_edit_preserves_other_specs_and_unselected_assets(client):
+    specs = {"capacity": {"value": 1, "unit": "TB"}, "interface": "SAS"}
+    codes = client.post("/api/assets", json={
+        "asset_type": "SSD", "site_type": "IDC", "quantity": 3, "specifications": specs,
+    }).json()["asset_codes"]
+    edit = {
+        "asset_codes": codes[:2],
+        "details": {"model": "D5", "delivered_on": "2026-12-01", "specifications": {"interface": "SATA"}},
+        "status_change": {"status": "RESERVED"},
+        "movement": {"site_type": "OFFICE"},
+    }
+    assert client.post("/api/assets/bulk", json=edit).json() == {"quantity": 2}
+    for code in codes[:2]:
+        asset = client.get(f"/api/assets/{code}").json()
+        assert asset["specifications"] == {**specs, "interface": "SATA"}
+        assert asset["model"] == "D5" and asset["delivered_on"] == "2026-12-01"
+        assert asset["status"] == "RESERVED" and asset["site_type"] == "OFFICE"
+    original = client.get(f"/api/assets/{codes[2]}").json()
+    assert original["specifications"] == specs and "model" not in original
+    assert original["status"] == "AVAILABLE" and original["site_type"] == "IDC"
+
+
+def test_bulk_install_is_atomic(client):
+    codes = client.post("/api/assets", json={
+        "asset_type": "SSD", "site_type": "IDC", "quantity": 3,
+    }).json()["asset_codes"]
+    server = client.post("/api/assets", json={"asset_type": "SERVER", "site_type": "OFFICE"}).json()
+    install = {"target_asset_code": server["asset_code"]}
+    assert client.post("/api/assets/bulk", json={"asset_codes": codes[:2], "installation": install}).is_success
+    for code in codes[:2]:
+        asset = client.get(f"/api/assets/{code}").json()
+        assert asset["assignment"]["target_asset_code"] == server["asset_code"]
+        assert asset["status"] == "IN_USE" and asset["site_type"] == "OFFICE"
+    path = f"/api/assets/{codes[2]}"
+    before = client.get(path + "/history").json()
+    conflict = client.post("/api/assets/bulk", json={"asset_codes": codes[::-1], "installation": install})
+    assert conflict.status_code == 409 and codes[1] in conflict.json()["detail"]
+    assert client.get(path + "/history").json() == before
+    assert "assignment" not in client.get(path).json()
+    assert client.get(path).json()["status"] == "AVAILABLE"

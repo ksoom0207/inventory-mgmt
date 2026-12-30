@@ -57,7 +57,7 @@ dialog{width:min(calc(100% - 32px),720px);max-height:min(760px,calc(100dvh - 48p
 
 #print-assets{display:grid;max-height:22rem;overflow:auto;gap:4px;margin:12px 0}#print-assets label{display:flex;align-items:center;gap:8px;padding:4px 8px}#print-assets input{min-height:24px}#print-selection .field{margin:12px 0;max-width:240px}
 
-#batch-specs {
+:is(#batch-specs, #bulk-specs) {
   flex: 0 0 auto;
   width: 100%;
   min-width: 0;
@@ -68,32 +68,32 @@ dialog{width:min(calc(100% - 32px),720px);max-height:min(760px,calc(100dvh - 48p
   background: var(--background);
 }
 #batch-specs legend { padding: 0 6px; font-weight: 750; }
-#batch-spec-fields {
+:is(#batch-spec-fields, #bulk-spec-fields) {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
   gap: 16px;
   margin-top: 14px;
   align-items: start;
 }
-#batch-spec-fields .field { width: auto; min-width: 0; }
-#batch-spec-fields :is(input, select, textarea) {
+:is(#batch-spec-fields, #bulk-spec-fields) .field { width: auto; min-width: 0; }
+:is(#batch-spec-fields, #bulk-spec-fields) :is(input, select, textarea) {
   width: 100%;
   min-width: 0;
   background: var(--surface);
 }
-#batch-spec-fields .field:has(select[id$="-unit"]) {
+:is(#batch-spec-fields, #bulk-spec-fields) .field:has(select[id$="-unit"]) {
   grid-template-columns: minmax(0, 1fr) minmax(75px, auto);
 }
-#batch-spec-fields .field > label:first-child { grid-column: 1 / -1; }
-#batch-spec-fields label[for$="-unit"] {
+:is(#batch-spec-fields, #bulk-spec-fields) .field > label:first-child { grid-column: 1 / -1; }
+:is(#batch-spec-fields, #bulk-spec-fields) label[for$="-unit"] {
   position: absolute;
   width: 1px;
   height: 1px;
   overflow: hidden;
   clip-path: inset(50%);
 }
-#batch-spec-fields .field:has(textarea) { grid-column: 1 / -1; }
-#batch-spec-fields textarea {
+:is(#batch-spec-fields, #bulk-spec-fields) .field:has(textarea) { grid-column: 1 / -1; }
+:is(#batch-spec-fields, #bulk-spec-fields) textarea {
   padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: 9px;
@@ -101,7 +101,7 @@ dialog{width:min(calc(100% - 32px),720px);max-height:min(760px,calc(100dvh - 48p
   font: inherit;
   resize: vertical;
 }
-#batch-spec-fields textarea:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+:is(#batch-spec-fields, #bulk-spec-fields) textarea:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 
 #register-dialog { width: min(840px, calc(100% - 24px)); }
 #register-dialog form {
@@ -111,7 +111,7 @@ dialog{width:min(calc(100% - 32px),720px);max-height:min(760px,calc(100dvh - 48p
   align-items: start;
 }
 #register-dialog .field { width: auto; min-width: 0; }
-#register-dialog #batch-specs { grid-column: 1 / -1; }
+#register-dialog :is(#batch-specs, #bulk-specs) { grid-column: 1 / -1; }
 #register-dialog #issue-labels { grid-column: 1 / -1; justify-self: end; margin-top: 0; }
 #registration-result:not(:empty) { margin: 0 18px 18px; }
 #registration-result:empty { display: none; }
@@ -123,3 +123,33 @@ dialog{width:min(calc(100% - 32px),720px);max-height:min(760px,calc(100dvh - 48p
   .purchase-card .section-heading { flex-direction: column; align-items: stretch; }
   .offer-actions { justify-content: space-between; }
 }
+
+.bulk-bar, .bulk-row, .bulk-bar label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.bulk-bar {
+  position: sticky;
+  top: 78px;
+  padding: 10px 20px;
+  flex-wrap: wrap;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+#bulk-count { margin-right: auto; color: var(--muted); }
+#asset-dialog input[type=checkbox] { width: 20px; height: 20px; min-height: 20px; accent-color: var(--primary); }
+.bulk-row .asset-row { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.bulk-row .status { flex-shrink: 0; }
+#bulk-form { padding: 20px; }
+#bulk-form .field, #bulk-form :is(select, input) { width: 100%; min-width: 0; }
+.bulk-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 14px;
+  margin-bottom: 18px;
+}
+#bulk-error { color: var(--danger); margin: 14px 0; }
+#bulk-save { display: block; margin-left: auto; }
+#asset-dialog .dialog-header { position: static; }
+#asset-dialog .bulk-bar { top: 0; }
