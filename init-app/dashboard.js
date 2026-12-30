@@ -37,6 +37,8 @@ async function openAssets(type, site, groupKey = "", specification = "") {
   const version = ++assetListVersion;
   const dialog = $("#asset-dialog");
   $("#asset-dialog-title").textContent = [type, siteLabel(site), specification].filter(Boolean).join(" · ");
+  assetList.dataset.group = groupKey;
+  assetList.dataset.specification = specification;
   assetList.dataset.type = type;
   assetList.dataset.site = site;
   $("#bulk-install").hidden = type === "SERVER";
@@ -64,6 +66,49 @@ async function openAssets(type, site, groupKey = "", specification = "") {
     if (version === assetListVersion) assetList.textContent = error.message;
   }
 }
+
+assetList.addEventListener("click", event => {
+  const link = event.target.closest("a.asset-row");
+  if (!link || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  const codes = [...assetList.querySelectorAll("input")].map(box => box.value);
+  const token = Date.now().toString(36);
+  try {
+    sessionStorage.setItem("inventory-list", JSON.stringify({token, codes}));
+  } catch {
+    return;
+  }
+  const list = {
+    ...assetList.dataset,
+    siteFilter: $("#stock-site").value,
+    typeFilter: $("#stock-type").value,
+    scroll: window.scrollY,
+    dialogScroll: $("#asset-dialog").scrollTop,
+    selected: [...assetList.querySelectorAll("input:checked")].map(box => box.value),
+  };
+  history.replaceState({list}, "");
+  event.preventDefault();
+  location.assign(link.href + "?list=" + token);
+});
+
+async function restoreInventory() {
+  const list = history.state?.list;
+  await loadInventory();
+  if (!list) return;
+  history.replaceState({}, "");
+  $("#stock-site").value = list.siteFilter;
+  $("#stock-type").value = list.typeFilter;
+  renderInventory();
+  window.scrollTo(0, list.scroll);
+  await openAssets(list.type, list.site, list.group, list.specification);
+  const selected = new Set(list.selected);
+  assetList.querySelectorAll("input").forEach(box => box.checked = selected.has(box.value));
+  updateSelection();
+  $("#asset-dialog").scrollTop = list.dialogScroll;
+}
+
+window.addEventListener("pageshow", event => {
+  if (event.persisted && history.state?.list) restoreInventory();
+});
 
 let bulkVersion = 0;
 async function openBulk(install) {
@@ -344,4 +389,4 @@ $("#download-epson").addEventListener("click", async () => {
   }
 });
 $("#print-labels").addEventListener("click",()=>window.print());
-$("#quote-date").value=today();loadSites().catch(e=>toast(`Site 목록을 불러오지 못했습니다: ${e.message}`)).finally(loadInventory);loadPrefixes().catch(e=>toast(`자산 코드 목록을 불러오지 못했습니다: ${e.message}`));
+$("#quote-date").value=today();loadSites().catch(e=>toast(`Site 목록을 불러오지 못했습니다: ${e.message}`)).finally(restoreInventory);loadPrefixes().catch(e=>toast(`자산 코드 목록을 불러오지 못했습니다: ${e.message}`));

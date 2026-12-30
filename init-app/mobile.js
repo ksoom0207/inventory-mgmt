@@ -125,7 +125,139 @@ async function renderSpecifications(asset) {
 
 
 
+function readInventoryList() {
+  const token = new URLSearchParams(location.search).get("list") || history.state?.listToken;
+  if (!token) return null;
+  try {
+    const list = JSON.parse(sessionStorage.getItem("inventory-list"));
+    return list?.token === token ? list : null;
+  } catch {
+    return null;
+  }
+}
+
+let inventoryList = readInventoryList();
+let navigationCodes = [];
+let navigationVersion = 0;
+
+function renderPosition(code) {
+  const index = navigationCodes.indexOf(code);
+  const hasNext = index >= 0 && index + 1 < navigationCodes.length;
+  $("#previous-asset").disabled = index <= 0;
+  $("#next-asset").disabled = !hasNext;
+  $("#save-next").hidden = !hasNext;
+  $("#asset-position").textContent = index < 0 ? "" : (index + 1) + " / " + navigationCodes.length;
+}
+
+async function updateNavigation(asset) {
+  const version = ++navigationVersion;
+  const code = asset.asset_code;
+  history.replaceState({listToken: inventoryList?.token}, "", "/a/" + encodeURIComponent(code));
+  $("#detail-back").setAttribute("aria-label", inventoryList ? "자산 목록으로 돌아가기" : "홈으로 돌아가기");
+  $("#navigation-error").textContent = "";
+  navigationCodes = inventoryList?.codes.includes(code) ? inventoryList.codes : [];
+  renderPosition(code);
+  if (navigationCodes.length) return;
+  const params = new URLSearchParams({asset_type: asset.asset_type, site_type: asset.site_type});
+  try {
+    const assets = await request("/assets?" + params);
+    if (version !== navigationVersion) return;
+    navigationCodes = assets.map(item => item.asset_code);
+    renderPosition(code);
+  } catch {
+    if (version === navigationVersion) $("#navigation-error").textContent = "이전·다음 목록을 불러오지 못했습니다.";
+  }
+}
+
+async function navigateToAsset(code, editNext = false) {
+  if (!code) return;
+  const version = ++navigationVersion;
+  showScreen("loading");
+  try {
+    const asset = await request("/assets/" + encodeURIComponent(code));
+    if (version !== navigationVersion) return;
+    showDetail(asset);
+    if (editNext) {
+      await openDetails();
+      requestAnimationFrame(() => {
+        if (currentAsset !== asset || $("#screen-edit-details").hidden) return;
+        $("#edit-serial").focus();
+        $("#edit-serial").select();
+      });
+      announce("저장 완료. " + code + " 정보를 수정합니다.");
+    }
+  } catch (error) {
+    if (version !== navigationVersion) return;
+    if (error.status === 404 && inventoryList) {
+      inventoryList.codes = inventoryList.codes.filter(item => item !== code);
+    }
+    showDetail(currentAsset);
+    $("#navigation-error").textContent = (editNext ? "저장은 완료했습니다. " : "") +
+      code + " 자산을 불러오지 못했습니다.";
+  }
+}
+
+function adjacentCode(offset) {
+  const index = navigationCodes.indexOf(currentAsset.asset_code);
+  return index < 0 ? null : navigationCodes[index + offset];
+}
+
+$("#previous-asset").addEventListener("click", () => navigateToAsset(adjacentCode(-1)));
+$("#next-asset").addEventListener("click", () => navigateToAsset(adjacentCode(1)));
+$("#detail-back").addEventListener("click", () => inventoryList ? history.back() : goHome());
+
+const searchDialog = $("#asset-search");
+const searchQuery = $("#search-query");
+const searchResults = $("#search-results");
+const searchMessage = $("#search-message");
+let searchTimer;
+let searchVersion = 0;
+
+$("#find-asset").addEventListener("click", () => {
+  searchQuery.value = "";
+  searchMessage.textContent = "";
+  searchResults.replaceChildren();
+  searchDialog.showModal();
+});
+$("#close-search").addEventListener("click", () => searchDialog.close());
+searchDialog.addEventListener("close", () => {
+  clearTimeout(searchTimer);
+  searchVersion++;
+});
+searchQuery.addEventListener("input", () => {
+  const version = ++searchVersion;
+  clearTimeout(searchTimer);
+  const query = searchQuery.value.trim();
+  searchResults.replaceChildren();
+  searchMessage.textContent = query ? "검색 중…" : "";
+  if (!query) return;
+  searchTimer = setTimeout(async () => {
+    try {
+      const matches = await request("/assets/search?q=" + encodeURIComponent(query));
+      if (version !== searchVersion) return;
+      searchMessage.textContent = matches.length > 50 ? "상위 50건 표시 · 검색어를 더 입력하세요." :
+        matches.length ? matches.length + "건" : "일치하는 자산이 없습니다.";
+      for (const asset of matches.slice(0, 50)) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "recent-item";
+        const description = [asset.asset_type, asset.site_type, asset.model, asset.serial_number].filter(Boolean).join(" · ");
+        button.innerHTML = "<span><strong>" + escapeHtml(asset.asset_code) + "</strong><small>" +
+          escapeHtml(description) + "</small></span>";
+        button.addEventListener("click", () => {
+          searchDialog.close();
+          navigateToAsset(asset.asset_code);
+        });
+        searchResults.append(button);
+      }
+    } catch {
+      if (version === searchVersion) searchMessage.textContent = "검색에 실패했습니다. 다시 시도하세요.";
+    }
+  }, 200);
+});
+
 function showDetail(asset) {
+  updateNavigation(asset);
   $("#delete-error").textContent = "";
   currentAsset = asset;
   renderSpecifications(asset);
@@ -300,6 +432,8 @@ function stopScanner() {
 }
 
 function goHome() {
+  inventoryList = null;
+  navigationVersion++;
   history.replaceState({}, "", "/mobile");
   showScreen("home");
   renderRecent();
@@ -321,6 +455,7 @@ $("#delete-asset").addEventListener("click", async event => {
   }
   localStorage.setItem("infrastock-recent", JSON.stringify(getRecent().filter(item => item.asset_code !== code)));
   currentAsset = null;
+  if (inventoryList) return history.back();
   goHome();
   announce(code + " 자산을 삭제했습니다.");
 });
@@ -406,7 +541,8 @@ $("#retry-camera").addEventListener("click", startScanner);
 $("#error-retry").addEventListener("click", goHome);
 $("#view-complete-asset").addEventListener("click", () => showDetail(currentAsset));
 $("#open-move").addEventListener("click", openMove);
-$("#open-details").addEventListener("click", async () => {
+$("#open-details").addEventListener("click", openDetails);
+async function openDetails() {
   const asset = currentAsset;
   $("#edit-details-code").textContent = currentAsset.asset_code;
   $("#edit-delivered-on").value = currentAsset.delivered_on || "";
@@ -416,22 +552,26 @@ $("#open-details").addEventListener("click", async () => {
   $("#edit-part-number").value = currentAsset.part_number || "";
   $("#edit-details-error").textContent = "";
   $("#edit-specifications").textContent = "사양 입력 항목을 불러오는 중…";
-  $("#edit-details-submit").disabled = true;
+  $("#edit-details-submit").disabled = $("#save-next").disabled = true;
   showScreen("edit-details");
   try {
     const schema = await loadSpecificationSchema();
     if (currentAsset !== asset) return;
     renderSpecificationForm($("#edit-specifications"), asset, schema);
-    $("#edit-details-submit").disabled = false;
+    $("#edit-details-submit").disabled = $("#save-next").disabled = false;
   } catch {
     $("#edit-specifications").textContent = "";
     $("#edit-details-error").textContent = "사양 항목을 불러오지 못했습니다. 뒤로 돌아가 정보 수정을 다시 열어주세요.";
   }
-});
+}
 $("#edit-details-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const button = $("#edit-details-submit");
-  button.disabled = true;
+  const button = event.submitter || $("#edit-details-submit");
+  if (button.disabled) return;
+  const nextCode = button.id === "save-next" ? adjacentCode(1) : null;
+  const label = button.textContent;
+  const back = $("#screen-edit-details [data-back-detail]");
+  back.disabled = $("#edit-details-submit").disabled = $("#save-next").disabled = true;
   button.textContent = "저장 중…";
   $("#edit-details-error").textContent = "";
   try {
@@ -439,13 +579,15 @@ $("#edit-details-form").addEventListener("submit", async (event) => {
       method: "PATCH",
       body: JSON.stringify({ delivered_on: $("#edit-delivered-on").value || null, serial_number: $("#edit-serial").value.trim(), manufacturer: $("#edit-manufacturer").value.trim(), model: $("#edit-model").value.trim(), part_number: $("#edit-part-number").value.trim(), specifications: readSpecificationForm() }),
     });
-    showDetail({ ...currentAsset, ...details });
+    currentAsset = { ...currentAsset, ...details };
+    if (nextCode) return navigateToAsset(nextCode, true);
+    showDetail(currentAsset);
     announce("자산 정보를 저장했습니다.");
   } catch (error) {
     $("#edit-details-error").textContent = error.status === 403 ? "정보를 수정할 권한이 없습니다." : "저장하지 못했습니다. 입력값과 연결 상태를 확인하고 다시 시도하세요.";
   } finally {
-    button.disabled = false;
-    button.textContent = "저장";
+    back.disabled = $("#edit-details-submit").disabled = $("#save-next").disabled = false;
+    button.textContent = label;
   }
 });
 $("#open-status").addEventListener("click", openStatus);

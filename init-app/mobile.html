@@ -8,9 +8,9 @@
   <title>InfraStock Mobile</title>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icon-192.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/mobile.css?v=inventory-nav-1">
+  <link rel="stylesheet" href="/mobile.css?v=asset-nav-1">
   <script src="/specification-form.js" defer></script>
-  <script src="/mobile.js?v=asset-delete-1" defer></script>
+  <script src="/mobile.js?v=asset-nav-1" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">본문으로 건너뛰기</a>
@@ -144,11 +144,18 @@
 
     <section id="screen-detail" class="screen" hidden aria-labelledby="detail-title">
       <div class="screen-topbar">
-        <button class="back-button" type="button" data-go-home aria-label="홈으로 돌아가기">
+        <button class="back-button" type="button" id="detail-back" aria-label="홈으로 돌아가기">
           <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
         </button>
         <div><div class="eyebrow">등록 자산</div><h1 id="detail-title">자산 상세</h1></div>
+        <button id="find-asset" class="text-button" type="button">자산 찾기</button>
       </div>
+      <nav class="asset-pager" aria-label="자산 이동">
+        <button type="button" class="button secondary" id="previous-asset" disabled>← 이전</button>
+        <span id="asset-position" role="status"></span>
+        <button type="button" class="button secondary" id="next-asset" disabled>다음 →</button>
+      </nav>
+      <p id="navigation-error" class="field-error" role="alert"></p>
       <article class="detail-card">
         <div class="detail-identity"><span id="detail-type" class="asset-type-mark"></span><div><strong id="detail-code"></strong><span id="detail-status" class="status-badge success"></span></div></div>
         <dl class="detail-list">
@@ -186,7 +193,10 @@
         <div class="form-field"><label for="edit-part-number">P/N (제조사 부품번호)</label><input id="edit-part-number" type="text" maxlength="240" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="part-number-hint"><p id="part-number-hint" class="field-hint">제품 라벨의 Part Number를 입력하세요. 개별 제품의 Serial과는 다릅니다.</p></div>
         <fieldset><legend>부품 사양</legend><div id="edit-specifications"></div></fieldset>
         <p class="field-hint">모두 선택 항목입니다. 값을 지우고 저장하면 미입력으로 변경됩니다.</p>
-        <div class="sticky-action"><p id="edit-details-error" class="submit-error" role="alert"></p><button id="edit-details-submit" class="button primary full-width" type="submit">저장</button></div>
+        <div class="sticky-action"><p id="edit-details-error" class="submit-error" role="alert"></p><div class="save-actions">
+          <button id="edit-details-submit" class="button primary" type="submit">저장</button>
+          <button id="save-next" class="button secondary" type="submit" hidden>저장 후 다음</button>
+        </div></div>
       </form>
     </section>
 
@@ -249,5 +259,14 @@
   </main>
 
   <div id="app-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+  <dialog id="asset-search" aria-labelledby="search-title">
+    <div class="screen-topbar">
+      <h2 id="search-title">자산 찾기</h2>
+      <button type="button" class="text-button" id="close-search">닫기</button>
+    </div>
+    <input type="search" id="search-query" aria-label="자산 코드, 시리얼 번호 또는 모델명" placeholder="자산 코드, 시리얼 번호, 모델명" autocomplete="off" autofocus>
+    <p id="search-message" class="field-hint" role="status"></p>
+    <div id="search-results" class="recent-list"></div>
+  </dialog>
 </body>
 </html>

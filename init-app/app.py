@@ -1142,6 +1142,26 @@ def asset_specification_schema():
     return {"fields": SPEC_FIELDS, "types": SPEC_TYPES}
 
 
+@app.get("/api/assets/search")
+def search_assets(q: str):
+    term = q.strip().lower()
+    if not term:
+        return []
+    with get_db() as conn:
+        rows = conn.execute(
+            """SELECT asset_code, asset_type, site_type, serial_number, model
+               FROM visible_assets
+               WHERE instr(lower(asset_code), :term)
+                  OR instr(lower(serial_number), :term)
+                  OR instr(lower(model), :term)
+               ORDER BY lower(asset_code) = :term DESC, lower(serial_number) = :term DESC,
+                        asset_code
+               LIMIT 51""",
+            {"term": term},
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
 @app.get("/api/assets/{asset_code}")
 def get_asset(asset_code: str):
     with get_db() as conn:

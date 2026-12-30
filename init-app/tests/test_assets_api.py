@@ -1162,3 +1162,17 @@ def test_bulk_install_is_atomic(client):
     assert client.get(path + "/history").json() == before
     assert "assignment" not in client.get(path).json()
     assert client.get(path).json()["status"] == "AVAILABLE"
+
+
+def test_search_assets_by_code_serial_and_model(client):
+    code = client.post("/api/assets", json={
+        "asset_type": "SSD", "site_type": "IDC", "model": "Drive_500", "serial_number": "SN-A42",
+    }).json()["asset_code"]
+    client.post("/api/assets", json={"asset_type": "HDD", "site_type": "OFFICE", "model": "DriveX500"})
+    for query in [code.lower(), " sn-a4 ", "drive_5"]:
+        results = client.get("/api/assets/search", params={"q": query}).json()
+        assert [item["asset_code"] for item in results] == [code]
+        assert results[0]["serial_number"] == "SN-A42"
+    assert client.get("/api/assets/search", params={"q": " "}).json() == []
+    assert client.delete(f"/api/assets/{code}").is_success
+    assert client.get("/api/assets/search", params={"q": code}).json() == []
